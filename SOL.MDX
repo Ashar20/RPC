@@ -1,0 +1,200 @@
+Got it. Here are copy-paste agent tasks to implement everything you already specced—now including the AtomicLiquidationExecutor contract end-to-end, no mocks, with tests, CI, and frontend wiring. Use them verbatim in Cursor/Claude/Copilot.
+
+⸻
+
+AGENT TASK A — Wire the contract into the repo
+
+Goal: Compile, deploy to HyperEVM testnet (chainId 998), and expose typed bindings.
+	1.	Add contract + build tooling
+
+	•	Place contracts/AtomicLiquidationExecutor.sol (the version we finalized).
+	•	Add Foundry (or Hardhat). If Foundry:
+	•	foundry.toml with rpc_endpoints.hyperevm_test=https://rpc.hyperliquid-testnet.xyz/evm
+	•	solc_version=0.8.24, optimizer on (200 runs).
+
+	2.	Env & deploy
+
+	•	Add env:
+
+EXECUTOR_OWNER=0xYourOwner
+OPERATOR_EOA=0xYourBot
+POOL_ADDRESS=0x<ResolvedPoolOnTestnet>
+
+
+	•	Create script/Deploy.s.sol and broadcast to testnet.
+	•	Output the deployed EXECUTOR= address to .env.local and apps/liquidator/.env.local.
+
+Acceptance:
+	•	forge build succeeds.
+	•	forge script ... --broadcast returns a contract address.
+	•	Writing setRouter() and setOperator() works on testnet.
+
+⸻
+
+AGENT TASK B — Generate ABI & TypeScript bindings (viem)
+
+Goal: First-class TS typing for contract calls.
+	•	Export AtomicLiquidationExecutor.abi.json to packages/core/abi/.
+	•	Create packages/core/contracts/executor.ts:
+	•	export const EXECUTOR = process.env.EXECUTOR as \0x${string}`;`
+	•	export const ExecutorAbi = <imported JSON>;
+	•	Helper buildExecuteAtomicArgs(params, pre, post) that validates shapes and units.
+
+Acceptance:
+	•	apps/liquidator can writeContract({ address: EXECUTOR, abi: ExecutorAbi, functionName: 'executeAtomic', ... }) without any any types.
+
+⸻
+
+AGENT TASK C — Route planner → contract routes
+
+Goal: Convert GlueX (or native DEX) quotes into Route structs for the contract.
+	•	In packages/adapters/gluex.ts, add:
+	•	toRouteStruct(quote, tokenIn, tokenOut): Route → fills target, data, value, amountInMax, minOut, deadline=now+300.
+	•	In apps/liquidator/executor.ts:
+	•	Build pre route: BASE_TOKEN → debtAsset.
+	•	Build post route: collateralAsset → BASE_TOKEN.
+	•	Assemble AtomicParams with minProfitBaseToken (e.g., 5 * 1e6 for 5 USDC).
+	•	Call the contract instead of direct Pool: executeAtomic(params, pre, post).
+
+Acceptance:
+	•	When GlueX returns a quote, the call uses contract routes and succeeds (or reverts with explicit reason).
+
+⸻
+
+AGENT TASK D — Allow-list management API
+
+Goal: Securely manage router targets used by the contract.
+	•	Create apps/liquidator/routes/admin.ts (Fastify):
+	•	POST /admin/allow-router → body {router: 0x.., allowed: boolean}.
+	•	Uses owner key (or Ledger) to call setRouter(router, allowed).
+	•	Store the current allow-list in Postgres and surface in dashboard /settings.
+
+Acceptance:
+	•	Enabling/disabling a router reflects immediately on-chain; UI reads current state.
+
+⸻
+
+AGENT TASK E — Pre-flight checks now include contract invariants
+
+Goal: Block bad broadcasts early.
+	•	Extend boot health:
+	•	executorCode != 0x at EXECUTOR.
+	•	isRouterAllowed(pre.target) and isRouterAllowed(post.target) are true.
+	•	Contract balances: has baseToken ≥ pre.amountInMax.
+	•	Before every run:
+	•	Revalidate deadlines (deadline > now+120).
+	•	Re-estimate minOut with a fresh quote; if worse, abort.
+
+Acceptance:
+	•	If any check fails, the loop logs actionable reason and does not broadcast.
+
+⸻
+
+AGENT TASK F — E2E & chaos tests for the contract path
+
+Goal: Green CI even when no target is liquidatable; prove wiring.
+	•	In apps/liquidator/e2e.spec.ts add:
+	1.	Executor smoke: eth_getCode(EXECUTOR) != 0x.
+	2.	Allow-list path: toggle a router and verify readback.
+	3.	Route build: create a tiny GlueX quote on testnet tokens; shape passes to executeAtomic dry-run (expect revert if healthy HF).
+	4.	Revert reasons: capture and assert Slippage, Deadline, or ProfitTooLow when you deliberately mis-set guards.
+	5.	RPC chaos: kill primary RPC mid-test; rotation keeps reading HF & fetching quotes.
+
+Acceptance:
+	•	CI green with artifacts: tx hashes (success or clean revert) and decoded reasons.
+
+⸻
+
+AGENT TASK G — Dashboard wiring for atomic execution
+
+Goal: Frontend reflects contract flow with Privy login.
+	•	Add “Atomic Execute” button on borrower detail.
+	•	On click:
+	•	Call /api/simulate → returns params, pre, post, profitEst.
+	•	Show confirm modal with:
+	•	Router targets (DEX/GlueX)
+	•	Slippage, minProfit, deadline
+	•	POST /api/execute → backend calls the contract.
+	•	Show toast:
+	•	Pending → Confirmed (tx link) or Reverted (decoded reason).
+	•	Update “Seesaw Contact Book” cards with last atomic action & PnL.
+
+Acceptance:
+	•	A full contract execution (or clean revert) is visible to the user with exact reason.
+
+⸻
+
+AGENT TASK H — Observability for the contract path
+
+Goal: Prometheus metrics specific to atomic executions.
+	•	Add counters/histograms:
+	•	executor_call_total{status,reason}, executor_pnl_base_bucket, router_target_count, deadline_skews.
+	•	Grafana:
+	•	Panel “Atomic Success vs Revert by Reason”
+	•	Panel “Base-token PnL (on-chain)”
+	•	Panel “Router usage split”
+
+Acceptance:
+	•	Dash renders live metrics; screenshots exported in CI artifacts.
+
+⸻
+
+AGENT TASK I — Safety rails & kill-switch
+
+Goal: Don’t bleed in adverse conditions.
+	•	Add policy:
+	•	If RPC p95 > threshold or Info behind by >2 blocks → suspend executions (still read-only).
+	•	Global kill-switch env EXEC_DISABLE=true to prevent writes.
+	•	Enforce minProfitBaseToken ≥ env floor; reject lower UI inputs.
+
+Acceptance:
+	•	When thresholds breach, UI shows “degraded—exec disabled,” loop keeps reading, and metrics continue.
+
+⸻
+
+AGENT TASK J — Minimal auditability
+
+Goal: Basic static checks in CI.
+	•	Add Slither (or Hardhat security plugin):
+	•	Run on PR: no critical findings.
+	•	Add forge coverage for contract (target ≥ 80%).
+	•	Document known assumptions in SECURITY.md.
+
+Acceptance:
+	•	CI fails on new high/med findings; passes with current code.
+
+⸻
+
+AGENT TASK K — Runbook updates
+
+Goal: Operators can reproduce.
+	•	Update RUNBOOK.md with:
+	•	Deploy steps, EXECUTOR address storage.
+	•	Funding: send baseToken to contract; gas only to bot EOA.
+	•	Router allow-list procedure.
+	•	Common reverts and how to fix (deadline too tight, profit too low, slippage).
+
+Acceptance:
+	•	A new operator can deploy and execute a testnet liquidation in <30 minutes.
+
+⸻
+
+AGENT TASK L — Privy + .hl names (optional polish)
+
+Goal: Friendly operator UX.
+	•	After Privy login, display operator EOA and executor address.
+	•	Resolve borrower .hl names when present and show on cards.
+
+Acceptance:
+	•	Contact book shows names when resolvable; actions remain testnet-real.
+
+⸻
+
+Sanity checklist (do not skip)
+	•	EXECUTOR bytecode present on testnet.
+	•	Routers allow-listed before quotes are executed.
+	•	Contract holds enough baseToken; operator EOA has HYPE for gas.
+	•	minProfitBaseToken enforces your USD floor (unit-correct).
+	•	All UI/CI paths use contract execution; no direct Pool calls in the bot anymore (except read-only health).
+
+If you want, I can also generate the exact files (TS + Solidity + CI YAML + Grafana JSON) as a ready-to-commit patch.

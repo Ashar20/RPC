@@ -1,0 +1,25 @@
+{
+  "name": "hl-liquidator-pro",
+  "version": "1.0.0",
+  "description": "HyperCore Liquidator bot for HyperEVM testnet",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm --parallel --filter=./apps/* dev",
+    "build": "pnpm --parallel --filter=./apps/* build",
+    "test": "pnpm --parallel --filter=./packages/* test",
+    "test:e2e": "pnpm --filter=./apps/liquidator test:e2e",
+    "lint": "pnpm --parallel --filter=./packages/* lint",
+    "clean": "pnpm --parallel --filter=./packages/* clean"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0",
+    "ts-node": "^10.9.0",
+    "vitest": "^1.0.0",
+    "@vitest/ui": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0",
+    "pnpm": ">=8.0.0"
+  }
+}

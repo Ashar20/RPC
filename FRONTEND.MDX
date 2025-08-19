@@ -1,0 +1,145 @@
+Below are copy-paste agent prompts to build a good front end for your testnet liquidator—with Privy login and a playful “Seesaw Kids Contact Book” view over borrowers—while keeping everything real (no mocks) and wired to your live bot.
+
+⸻
+
+1) Frontend master prompt (Next.js + Privy)
+
+Goal: Build apps/dashboard (Next.js 15, TypeScript, Tailwind, shadcn/ui) that authenticates with Privy, shows a Seesaw Contact Book of borrowers (from Goldsky + Info), and lets an operator simulate/execute a liquidation on HyperEVM testnet (chainId 998). Use server actions/API routes to call the bot’s endpoints.
+Hard requirements:
+	•	Privy React SDK for auth + embedded wallets; show connected address and funding status.  ￼
+	•	Testnet settings: RPC https://rpc.hyperliquid-testnet.xyz/evm, chainId 998, Info API https://api.hyperliquid-testnet.xyz/info. Don’t hardcode mainnet.  ￼ ￼ ￼
+	•	Live data only: Borrowers from Goldsky stream; HF and market panels from Info; no JSON stubs. Paginate Info calls (≤500 items per window).  ￼ ￼
+	•	Seesaw UI: Each borrower card shows a seesaw gauge (HF tilt), colors (green ≥1.1, amber 1.0–1.1, red <1.0), debt/collateral, and actions: “Simulate liquidation”, “Execute testnet liquidation”.
+	•	Operator policy: before “Execute”, show slippage & min-profit checks from the bot; require explicit confirm.
+	•	Observability: top bar with RPC latency, Info latency, route split (DEX vs GlueX), and last PnL.
+	•	.hl names (optional): resolve and display if present on profile.  ￼
+
+⸻
+
+2) Auth + wallet prompt (Privy)
+
+“Install and wire Privy React. Create a PrivyProvider at app root. Enable embedded wallets. On login, create a wallet if none exists. Show a LoginButton and a UserMenu with address, copy, and fund-testnet CTA. Expose a usePrivySigner() helper to sign EVM tx on chainId 998.”
+
+Notes for the agent (must follow):
+	•	Use Privy React quickstart and Hyperliquid trading guide for patterns. Do not build your own auth.  ￼
+	•	If user is not on chain 998, show a network switch modal using EIP-3326 (wallet_addEthereumChain) with the RPC above.  ￼
+
+⸻
+
+3) Pages & routes prompt
+
+“Create these routes/components:
+	•	/ → Overview: KPIs (liquidatable count, 24h PnL, RPC/Info p95), recent executions (table), and alerts.
+	•	/contact-book → Seesaw Contact Book: searchable list of borrowers. Card shows avatar, .hl name (if any), HF gauge, debt/collateral, last checked, and action buttons.
+	•	/borrower/[address] → Detail: HF time series, positions, attempted ops, simulation pane (amount, route, est. PnL), and Execute button.
+	•	/settings → min-profit, max-slippage, poll interval; save to server via POST.
+
+Use server actions or /api/* endpoints that call the bot’s REST:
+GET /api/borrowers (Goldsky set) → list;
+GET /api/health?user= → HF + totals (Info + Pool);
+POST /api/simulate → returns route, est. seize, gas, PnL;
+POST /api/execute → broadcasts liquidation (testnet) and returns tx hash.”
+
+⸻
+
+4) Data adapters prompt (UI, no mocks)
+
+“Implement client/server adapters:
+	•	Goldsky: fetch borrower list via your subgraph endpoint. Stream updates with SSE or polling; never import static JSON.  ￼
+	•	Info: small POST bodies (perpetuals, spotMeta, etc.). Respect 500-item pagination; include startTime continuation.  ￼
+	•	Bot API: typed DTOs for simulate/execute; show toast with route choice (DEX/GlueX) and slippage.
+	•	GlueX: on simulate, display quote summary (amountOut, router to, calldata bytes count).  ￼”
+
+⸻
+
+5) UI components prompt
+
+“Build reusable components:
+	•	<SeesawGauge hf={number}> — tilt & color by HF thresholds; annotate value (e.g., ‘0.97—liquidatable’).
+	•	<BorrowerCard> — avatar (blockie), .hl name/address, HF gauge, debt/collateral, badges: ‘watched’, ‘cooldown’.
+	•	<RoutePanel> — shows route plan, expectedOut, gas est., profit after fees; switch indicates ‘DEX’ or ‘GlueX’.
+	•	<RiskBar> — sliders for min-profit USD and max-slippage BPS; lock icon when below safe defaults.
+	•	<LatencyMeter> — rolling p50/p95 for RPC & Info.
+	•	<TxToast> — status → pending, confirmed (tx hash link to explorer), or reverted with decoded reason.
+
+Style with Tailwind + shadcn/ui; ensure responsive layout; keep color-blind-safe palette.”
+
+⸻
+
+6) “Seesaw Kids Contact Book” prompt (what to show)
+
+“Rename /contact-book section headers with the playground metaphor (for clarity to non-engineers, not in code):
+	•	Kids = borrowers; See-saws = HF balance; Lifeguard = bot.
+	•	View toggles: Grid (cards) / Table (ops).
+	•	Bulk actions: mark as ‘watch closely’, set per-user min-profit/slippage.
+	•	Detail drawer includes: wallet, .hl name, HF, collateral set, last liquidation attempt, last reason skipped.”
+
+(Keep copy playful but professional. The backend remains serious.)
+
+⸻
+
+7) Privy “contacts” prompt (address book)
+
+“Add a lightweight private address book for the operator (not end users):
+	•	Store labels and notes keyed by address in Postgres.
+	•	Attach labels to borrower cards (‘Testnet whale’, ‘Under observation’).
+	•	If a user logs in via Privy and has a .hl name, auto-suggest label = .hl.  ￼”
+
+⸻
+
+8) Frontend reliability prompt (no “simple mode”)
+
+“Implement self-healing UI policies:
+	•	If Info 5xx or pagination error → exponential backoff + resume; keep cached data visible (stale-while-revalidate).  ￼
+	•	If RPC latency > threshold → banner + keep controls disabled until healthy; periodically re-probe RPC list (you can read alternates from Chainlist/Thirdweb).  ￼ ￼
+	•	If POST /api/execute reverts (healthy HF) → show the exact revert reason, keep the route panel open, and offer ‘Retry with updated gas/route’.
+	•	Never switch to a “reduced features” UI; all panels remain, with explicit degraded-state notices.”
+
+⸻
+
+9) Minimal wiring prompts (code tasks the agent should generate)
+
+App root (Privy):
+	•	Add <PrivyProvider appId={process.env.NEXT_PUBLIC_PRIVY_APP_ID} config={{embeddedWallets: {createOnLogin: true}}}> wrapping <RootLayout/>.  ￼
+
+Network switch:
+	•	On login, if window.ethereum network ≠ 998, call wallet_addEthereumChain with chainId 0x3E6 and RPC https://rpc.hyperliquid-testnet.xyz/evm.  ￼
+
+Data fetching:
+	•	/api/borrowers → calls Goldsky endpoint; server caches 5s.  ￼
+	•	/api/health → queries Info with {user: address} body; enforce 500-item rule; return HF & totals.  ￼
+	•	/api/simulate → calls your bot (RoutePlanner).
+	•	/api/execute → calls your bot (Executor) and returns tx hash.
+
+Explorer links:
+	•	Use HyperEVM testnet explorer (purrsec or provider explorer) in tx drawers.  ￼
+
+⸻
+
+10) Frontend E2E checks (Cypress/Playwright)
+
+“Write tests that:
+	•	Log in with Privy (stub UI only; do not mock network calls).
+	•	Load /contact-book, ensure ≥1 borrower row from Goldsky.  ￼
+	•	Open a borrower, fetch HF via Info, assert HF numeric.  ￼
+	•	Run /api/simulate and ensure a route plan returns with to and data (GlueX or DEX).  ￼
+	•	If a liquidatable borrower exists, press Execute → expect a real tx hash; else, expect clean revert reason surfaced in UI.”
+
+⸻
+
+11) Re-stating your backend prompts (condensed, testnet)
+	•	Chain: 998; RPC https://rpc.hyperliquid-testnet.xyz/evm.  ￼
+	•	Info: https://api.hyperliquid-testnet.xyz/info (+ pagination).  ￼
+	•	Read precompiles & CoreWriter available on testnet if you add Core fallback.  ￼
+	•	GlueX Router for calldata on fallback routes.  ￼
+	•	Goldsky to materialize active borrowers.  ￼
+	•	Pool resolution via Addresses Provider (Aave-style) for testnet; don’t hardcode Pool. (Use your testnet provider address.)
+	•	API wallets (agent wallets) are supported on testnet if you decide to use Exchange/API flows later.  ￼
+
+⸻
+
+One line for the TAIKAI card (frontend)
+
+“Seesaw Contact Book” — a Privy-gated testnet dashboard for HyperEVM that shows borrower health as playful seesaws, streams real borrower data (Goldsky), fetches market state (Info), and executes real liquidations with route transparency (DEX ↔ GlueX). No mocks. End-to-end.
+
+If you want, I can also draft the exact Next.js files (layout, provider, hooks, components) in a canvas so you can paste and run.

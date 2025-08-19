@@ -1,0 +1,27 @@
+{
+  "name": "@hl-liquidator/app",
+  "version": "1.0.0",
+  "description": "HL-Liquidator-Pro main application",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "dev": "ts-node src/main.ts",
+    "start": "node dist/main.js",
+    "test": "vitest",
+    "test:e2e": "vitest run e2e.spec.ts"
+  },
+  "dependencies": {
+    "viem": "^2.0.0",
+    "pino": "^8.17.0",
+    "prom-client": "^15.0.0",
+    "dotenv": "^16.3.0",
+    "@hl-liquidator/core": "workspace:*",
+    "@hl-liquidator/hlend": "workspace:*",
+    "@hl-liquidator/adapters": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0",
+    "ts-node": "^10.9.0",
+    "vitest": "^1.0.0"
+  }
+}

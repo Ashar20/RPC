@@ -1,0 +1,216 @@
+Below are copy-paste “agent prompts” for a HyperCore Liquidator bot on HyperEVM testnet — no mocks, full end-to-end, with self-healing retries and no fallback to “simple mode.” I’ve split them so you can drop each into Cursor/Claude/Copilot as tasks.
+
+⸻
+
+1) MASTER SYSTEM PROMPT (pinned)
+
+You are building HL-Liquidator-Pro (testnet). Success = a real liquidation transaction on HyperEVM testnet or, if no target exists, a real on-chain attempt that reverts for a healthy account (proves wiring). Absolutely no mocks/stubs.
+
+Network & tooling (must use):
+	•	HyperEVM testnet RPC (ChainID 998) at https://rpc.hyperliquid-testnet.xyz/evm. HYPE has 18 decimals.  ￼
+	•	Hyperliquid Info testnet API at https://api.hyperliquid-testnet.xyz/info for exchange/state checks used by your dashboard health panels. Respect 500-item pagination rules.  ￼ ￼
+	•	CoreWriter (system contract 0x3333…3333) and read precompiles available on testnet. Model their gas/latency if you use Core fallback.  ￼
+	•	GlueX Router API for swap fallback with calldata execution.  ￼
+	•	Goldsky for indexing borrowers & events (Subgraph or Mirror). Use it; no CSV hacks.  ￼ ￼
+	•	HyperLend Pool contracts (Aave-v3 style). Fetch Pool via PoolAddressesProvider; do not hardcode Pool unless we set it from env. HyperLend is live on HyperEVM testnet.  ￼
+
+Non-degradation policy: On any failure, diagnose → adapt → retry. Never “turn off” features. Keep GlueX fallback, RPC rotation, pagination, backoffs, and profit/slippage guards enabled.
+
+Acceptance checklist (must pass):
+	1.	Chain smoke: latest block, gas price, and account nonce from testnet RPC.  ￼
+	2.	Info smoke: at least one successful testnet spotMeta or equivalent call.  ￼
+	3.	Addresses discovery: resolve Pool from PoolAddressesProvider (env) on testnet; verify getUserAccountData ABI works.  ￼
+	4.	Borrower index: live set of borrowers with debt from Goldsky; backfill last 10k blocks.  ￼
+	5.	Router: native DEX quote then GlueX quote; choose best net-out; produce executable calldata.  ￼
+	6.	Execution: send a real liquidationCall() if HF < 1; otherwise send a real tx that reverts with “HF >= 1” and capture receipt + revert reason.  ￼
+	7.	Observability: Prometheus metrics + Grafana board for RPC/Info latency, route choices, PnL, success rate.
+	8.	CI: E2E smoke runs against public testnet RPC on every commit; if no liquidatable borrower present, CI expects a clean revert and green run (proves wiring).
+
+⸻
+
+2) TESTNET CONFIG PROMPT (create env & constants)
+
+Create .env.example with:
+
+# Chain / RPC
+HYPEREVM_RPC_URL=https://rpc.hyperliquid-testnet.xyz/evm
+CHAIN_ID=998
+
+# Hyperliquid Info (testnet)
+HL_INFO_URL=https://api.hyperliquid-testnet.xyz/info
+
+# HyperLend addressing (testnet)
+POOL_ADDRESSES_PROVIDER=  # REQUIRED: testnet address; resolve Pool from here
+# If you also know a registry, expose: POOL_ADDRESSES_PROVIDER_REGISTRY=
+
+# Routing
+GLUEX_BASE=https://router.gluex.xyz
+GLUEX_API_KEY=
+
+# Risk / policy
+MIN_PROFIT_USD=5
+MAX_SLIPPAGE_BPS=30
+POLL_MS=1000
+MAX_RETRIES=3
+
+# Indexing / storage
+GOLDSKY_SUBGRAPH_URL=
+REDIS_URL=redis://redis:6379
+PG_URL=postgres://postgres:postgres@db:5432/hl
+
+Hardcode ChainID=998 and use the public testnet RPC URL.  ￼
+
+Add a constants.ts that:
+	•	Exposes COREWRITER = 0x3333333333333333333333333333333333333333.
+	•	Notes “HYPE has 18 decimals on testnet.”  ￼
+
+⸻
+
+3) MONOREPO SCAFFOLD PROMPT (generate code)
+
+Create a pnpm monorepo:
+
+apps/
+  liquidator/        # event loop, executor
+  dashboard/         # Next.js metrics UI
+packages/
+  adapters/          # rpc client, info client, gluex client, goldsky client
+  core/              # math, risk, types
+  hlend/             # ABIs, addresses-provider resolver, pool helpers
+infra/
+  docker-compose.yml # postgres, redis, prometheus, grafana
+  grafana/           # dashboards json
+  migrations/        # ddl for ops tables
+
+Install: viem, zod, axios, pino, prom-client, ioredis, pg, fastify, next, typescript, ts-node, vitest.
+
+⸻
+
+4) ADDRESS RESOLUTION PROMPT (no hardcodes)
+
+Implement packages/hlend/provider.ts:
+	•	ABI fragments for getPool(), getAddress(bytes32) (Aave-style) on PoolAddressesProvider.
+	•	A resolver resolvePool(providerAddr) that:
+	1.	Calls getPool() and returns the proxy address.
+	2.	Verifies getUserAccountData(address) exists at that address (staticcall).
+	•	If POOL_ADDRESSES_PROVIDER empty → fail fast with instructive error asking to supply testnet provider address. (We do not proceed in blind mode.)
+
+Use HyperLend dev docs to mirror the Aave pattern; never assume Pool address.  ￼
+
+⸻
+
+5) ADAPTER PROMPTS (live endpoints only)
+
+packages/adapters/rpc.ts
+	•	Create public & wallet clients to testnet RPC (chainId 998). Add latency metrics. No “simulate mode.”  ￼
+
+packages/adapters/info.ts
+	•	POST to HL_INFO_URL with small bodies (spotMeta, l2Book for a liquid market) and implement time-window pagination (≤500). Expose smokeInfo() used in health checks.  ￼
+
+packages/adapters/gluex.ts
+	•	Implement /v1/quote call returning {to,data,value,amountOut,deadline}. Include retry with jitter and a 1s budget; collect success/failure metrics.  ￼
+
+packages/adapters/goldsky.ts
+	•	Client that streams borrower-related events and materializes a set {user, totalDebtWei}. Backfill last 10k blocks; then live tail. Provide iterator activeBorrowers().  ￼
+
+⸻
+
+6) LIQUIDATION CORE PROMPT (real calls)
+
+Implement packages/core/opportunities.ts:
+	•	hf(user) → call Pool.getUserAccountData(user) and return healthFactor (scaled 1e18) + totals.
+	•	quoteProfit(collateral,debt,amount) → compute expected seize (protocol close factor; start with type(uint256).max), gas USD (via on-chain gas * oracle), and slippage.
+	•	findOps() → join Goldsky borrower set with live hf(user)<1. Rank by expected PnL.
+
+Implement apps/liquidator/executor.ts:
+	•	If inventory token ≠ debtAsset, try native DEX quote; if worse than threshold → GlueX fallback; approve spender; execute swap.  ￼
+	•	Call Pool.liquidationCall(collateral,debt,user, type(uint256).max, false) from bot wallet; decode logs; record seized amount; compute PnL.  ￼
+	•	Always enforce MIN_PROFIT_USD and MAX_SLIPPAGE_BPS.
+
+⸻
+
+7) EVENT LOOP + SELF-HEALING PROMPT (never degrade)
+
+Create apps/liquidator/main.ts:
+	•	Boot health-checks:
+	1.	RPC latest block & gas;
+	2.	Info spotMeta;
+	3.	Pool address resolution;
+	4.	GlueX /v1/quote sanity for a small stable pair.
+All must pass or exit with non-zero.  ￼ ￼ ￼
+	•	Loop every POLL_MS:
+	•	Pull a page from activeBorrowers(); for each, read hf.
+	•	If hf < 1.0, run quoteProfit(); if ≥ MIN_PROFIT_USD, build route (DEX→GlueX fallback) and execute.
+	•	On any failure: classify (RPC stale, Info 5xx, GlueX 4xx/5xx, revert) → escalate:
+	•	rotate RPC;
+	•	reduce batch size;
+	•	retry with jittered backoff (cap 5);
+	•	re-validate allowances/decimals;
+	•	re-resolve Pool.
+	•	Never disable router/guards. Log why we skipped.
+	•	Emit Prometheus metrics: rpc_latency_ms, info_latency_ms, route_choice{dex,gluex}, exec_success_total, exec_fail_reason, pnl_usd.
+
+⸻
+
+8) E2E SMOKE & CHAOS PROMPTS (must run on CI)
+
+Create apps/liquidator/e2e.spec.ts (Vitest):
+	1.	Chain & Info Smoke: confirm block ≥ now-30s; Info spotMeta returns OK.  ￼ ￼
+	2.	Addresses Resolution: resolvePool() returns an address; getUserAccountData(self) succeeds.  ￼
+	3.	Router: fetch a GlueX quote for two testnet tokens; assert to and data are non-empty.  ￼
+	4.	Dry-run liquidation TX:
+	•	If no hf<1 borrower found, attempt liquidationCall on a known healthy user with min debt → assert revert caught and receipt logged.
+	•	If a target exists, send real liquidation and assert status==1.
+	5.	Chaos: kill primary RPC mid-test → assert client rotates and test continues (can still quote via GlueX & call getUserAccountData).
+	6.	CI exit: green if all asserts met (including clean revert path).
+
+The revert path still uses real chain calls and proves wiring; it’s acceptable when the testnet has no liquidatable account at that moment.
+
+⸻
+
+9) DASHBOARD PROMPT (Next.js)
+	•	Live tables for watchlist, pending ops, executed ops with realized PnL.
+	•	Charts: PnL over time, RPC/Info latency, success rate.
+	•	Health banners: “Info stale”, “RPC divergence”, “GlueX error budget breached”.
+
+⸻
+
+10) RUNBOOK PROMPT (operator docs)
+
+Write RUNBOOK.md with:
+	•	Prereqs: fund bot with testnet HYPE (18 decimals) and test tokens.  ￼
+	•	How to get RPC (public or private provider options).  ￼
+	•	How to set POOL_ADDRESSES_PROVIDER (testnet); fetch Pool via provider; never hardcode Pool.  ￼
+	•	Pagination rules for Info; sample curl.  ￼ ￼
+	•	GlueX API key and 429 handling.  ￼
+	•	Goldsky subgraph/Mirror setup link.  ￼
+	•	Safety: slippage guard, min-profit, kill-switch if latency > P95 threshold.
+
+⸻
+
+11) CI PROMPT (GitHub Actions)
+
+Create .github/workflows/e2e.yml:
+	•	Spin up Redis/Postgres/Prometheus.
+	•	Run indexer (Goldsky client) and liquidator in test mode.
+	•	Run Vitest E2E.
+	•	Always publish Grafana screenshots + logs as artifacts.
+
+⸻
+
+12) DEMO SCRIPT PROMPT (2 minutes)
+	•	Show env (masked).
+	•	pnpm dev → Health checks green.
+	•	Show Goldsky borrowers (count).
+	•	Show GlueX quote JSON for a live pair.
+	•	Trigger one liquidation (or a controlled revert) and display tx hash + receipt.
+	•	Show Grafana: RPC p95, Info p95, route split, success rate.
+
+⸻
+
+Notes on reality & reliability
+	•	Testnet endpoints and chain settings are canonical: ChainID 998, public RPC shown above. Info testnet examples and pagination limits are documented.  ￼ ￼
+	•	CoreWriter and read-precompiles are documented for EVM↔Core flows if you extend to Core orderbook fallback.  ￼
+	•	HyperLend follows Aave-style providers. Always resolve Pool from the AddressesProvider you pass for testnet.  ￼
+
+If you want, I’ll convert these prompts into the initial repo (monorepo, health checks, resolvers, and the CI file) so you can run it immediately on testnet.
